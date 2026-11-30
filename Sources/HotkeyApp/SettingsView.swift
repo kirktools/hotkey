@@ -1,9 +1,12 @@
 import SwiftUI
+import ServiceManagement
 import PluginSDK
 import HotkeyCore
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @State private var loginItemStatus: SMAppService.Status = .notRegistered
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -136,6 +139,7 @@ struct SettingsView: View {
 
     private var general: some View {
         Form {
+            loginItem
             Section("快捷键") {
                 LabeledContent("建议前缀", value: "⌘⌥ Command + Option")
                 Text("系统与本工具内的重复绑定会提示；其他软件的内部快捷键无法完整检测。")
@@ -162,6 +166,53 @@ struct SettingsView: View {
             }
         }.formStyle(.grouped)
     }
+
+    private var loginItem: some View {
+        Section("启动") {
+            Toggle("开机自启", isOn: Binding(
+                get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval },
+                set: setLaunchAtLogin
+            ))
+            .toggleStyle(.switch)
+            .disabled(loginItemStatus == .notFound)
+
+            if loginItemStatus == .requiresApproval {
+                Text("等待 macOS 授权。请在系统设置的登录项中允许 \(model.applicationName)。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("打开登录项设置…") { SMAppService.openSystemSettingsLoginItems() }
+            } else if loginItemStatus == .notFound {
+                Text("macOS 无法找到此应用的登录项。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("登录 macOS 后自动启动 \(model.applicationName)。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { loginItemStatus = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            loginItemStatus = SMAppService.mainApp.status
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        defer { loginItemStatus = service.status }
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            let status = service.status
+            let registered = status == .enabled || status == .requiresApproval
+            if registered != enabled || status == .notFound {
+                let action = enabled ? "开启" : "关闭"
+                model.message = "无法\(action)开机自启。\(error.localizedDescription)"
+            }
+        }
+    }
+
     private func empty(_ title: String, detail: String, icon: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: icon).font(.system(size: 32)).foregroundStyle(.secondary)
