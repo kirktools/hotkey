@@ -6,6 +6,7 @@ import HotkeyCore
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
+    @State private var loginItemError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -169,32 +170,45 @@ struct SettingsView: View {
 
     private var loginItem: some View {
         Section("启动") {
-            Toggle("开机自启", isOn: Binding(
+            Toggle("登录时启动", isOn: Binding(
                 get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval },
                 set: setLaunchAtLogin
             ))
             .toggleStyle(.switch)
-            .disabled(loginItemStatus == .notFound)
 
-            if loginItemStatus == .requiresApproval {
+            if let loginItemError {
+                Text(loginItemError).font(.caption).foregroundStyle(.red)
+            } else if loginItemStatus == .requiresApproval {
                 Text("等待 macOS 授权。请在系统设置的登录项中允许 \(model.applicationName)。")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("打开登录项设置…") { SMAppService.openSystemSettingsLoginItems() }
             } else if loginItemStatus == .notFound {
-                Text("macOS 无法找到此应用的登录项。")
+                Text("macOS 未找到此应用的登录项。打开开关可尝试注册。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("登录 macOS 后自动启动 \(model.applicationName)。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            if loginItemError != nil || loginItemStatus == .requiresApproval || loginItemStatus == .notFound {
+                Button("打开登录项设置…") { SMAppService.openSystemSettingsLoginItems() }
+            }
         }
-        .onAppear { loginItemStatus = SMAppService.mainApp.status }
+        .onAppear(perform: refreshLoginItemStatus)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            loginItemStatus = SMAppService.mainApp.status
+            refreshLoginItemStatus()
+        }
+    }
+
+    private func refreshLoginItemStatus() {
+        let status = SMAppService.mainApp.status
+        if status != loginItemStatus {
+            loginItemStatus = status
+            loginItemError = nil
         }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
+        loginItemError = nil
         let service = SMAppService.mainApp
         defer { loginItemStatus = service.status }
         do {
@@ -208,7 +222,7 @@ struct SettingsView: View {
             let registered = status == .enabled || status == .requiresApproval
             if registered != enabled || status == .notFound {
                 let action = enabled ? "开启" : "关闭"
-                model.message = "无法\(action)开机自启。\(error.localizedDescription)"
+                loginItemError = "无法\(action)登录时启动。\(error.localizedDescription)"
             }
         }
     }
