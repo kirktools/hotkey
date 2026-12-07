@@ -16,7 +16,7 @@ if [[ "$configuration" == debug ]]; then
 fi
 mkdir -p "$output"
 stage="$(mktemp -d "$output/.translation.XXXXXX")"
-trap 'rm -r "$stage"' EXIT
+trap 'rm -rf "$stage"' EXIT
 plugin="$stage/Translation.hotkeyplugin"
 contents="$plugin/TranslationPlugin.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"

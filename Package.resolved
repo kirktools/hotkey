@@ -1,5 +1,5 @@
 {
-  "originHash" : "bf8205659a917b500ec2c7adfe4b51678c6379bcd5e0684f6dc8aa3f646a53a1",
+  "originHash" : "b48b908d1b6975a61dce20f0b8d37562fb7ed99bc3c4d6d2b4eaa8b5680afdd4",
   "pins" : [
     {
       "identity" : "cocoalumberjack",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kirktools/pkg-translation.git",
       "state" : {
-        "revision" : "182166bbc609105497ad9e1a4f865961e44deb2c",
-        "version" : "0.1.0"
+        "revision" : "5cbfc7170dee593665b7365457e0b02e2dc7a274",
+        "version" : "0.2.0"
       }
     },
     {

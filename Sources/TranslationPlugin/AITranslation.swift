@@ -5,11 +5,12 @@ import Security
 import SwiftUI
 
 enum AIProvider: String, CaseIterable {
-    case chatGPT, apiKey
+    case chatGPT, antigravity, apiKey
 
     var title: String {
         switch self {
         case .chatGPT: return "ChatGPT"
+        case .antigravity: return "本机 agy"
         case .apiKey: return "自带 API 密钥"
         }
     }
@@ -29,29 +30,73 @@ enum AIProvider: String, CaseIterable {
     }
     @Published private(set) var baseURL = UserDefaults.standard.string(forKey: "ai.baseURL") ?? ""
     @Published private(set) var model = UserDefaults.standard.string(forKey: "ai.model") ?? ""
+    @Published private(set) var agyPath = UserDefaults.standard.string(forKey: "ai.agyPath") ?? ""
+    @Published var agyModel = UserDefaults.standard.string(forKey: "ai.agyModel") ?? "" {
+        didSet { UserDefaults.standard.set(agyModel, forKey: "ai.agyModel") }
+    }
     @Published private(set) var isSignedIn = false
 
     private init() { isSignedIn = plan.isSignedIn }
 
+    var resolvedAgyExecutable: URL? {
+        AntigravityCLI.resolveExecutable(explicitPath: agyPath)
+    }
+
+    var hasColdStartNotice: Bool {
+        provider == .antigravity
+    }
+
     var destination: String? {
         switch provider {
         case .chatGPT: return isSignedIn ? "ChatGPT（\(ChatGPTPlan.defaultTranslationModel)）" : nil
+        case .antigravity:
+            guard resolvedAgyExecutable != nil else { return nil }
+            let label = agyModel.isEmpty ? "自动" : agyModel
+            return "本机 agy（\(label)）"
         case .apiKey:
             guard let config = try? CloudTranslation(baseURL: baseURL, model: model) else { return nil }
             return config.endpoint.absoluteString
         }
     }
 
-    func translate(_ text: String, segmentMarker: String?) async throws -> String {
+    func translate(
+        _ text: String,
+        segmentMarker: String?,
+        onReady: (() -> Void)? = nil,
+        onText: ((String) -> Void)? = nil
+    ) async throws -> String {
         switch provider {
         case .chatGPT:
-            return try await plan.translate(text, target: "Simplified Chinese", model: ChatGPTPlan.defaultTranslationModel, segmentMarker: segmentMarker)
+            return try await plan.translate(
+                text, target: "Simplified Chinese", model: ChatGPTPlan.defaultTranslationModel,
+                segmentMarker: segmentMarker, onSessionReady: onReady, onText: onText
+            )
+        case .antigravity:
+            let cli = try AntigravityCLI(executablePath: agyPath)
+            return try await cli.translate(
+                text, target: "Simplified Chinese", model: agyModel,
+                segmentMarker: segmentMarker, onReady: onReady, onText: onText
+            )
         case .apiKey:
             let config = try CloudTranslation(baseURL: baseURL, model: model)
             guard let key = apiKey(for: config.endpoint) else { throw SettingsError.missingKey }
             try Task.checkCancellation()
             return try await config.translate(text, target: "Simplified Chinese", apiKey: key, segmentMarker: segmentMarker)
         }
+    }
+
+    func saveAgyPath(_ path: String) throws {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty || AntigravityCLI.resolveExecutable(explicitPath: trimmed) != nil else {
+            throw AntigravityCLI.Failure.executableNotFound
+        }
+        agyPath = trimmed
+        UserDefaults.standard.set(trimmed, forKey: "ai.agyPath")
+    }
+
+    func loadAgyModels(explicitPath: String) async throws -> [AntigravityCLI.Model] {
+        let cli = try AntigravityCLI(executablePath: explicitPath)
+        return try await cli.models()
     }
 
     func signIn() async throws {
@@ -130,6 +175,14 @@ enum AIProvider: String, CaseIterable {
             return "ChatGPT 请求失败（HTTP \(failure.status)）。" + message(for: failure.reason)
         case let failure as ChatGPTPlan.Failure:
             return "ChatGPT 操作失败（\(failure.rawValue)）。"
+        case AntigravityCLI.Failure.executableNotFound: return "未找到本机 agy CLI，请先安装或在设置中填写路径。"
+        case AntigravityCLI.Failure.launchFailed(let detail): return detail.isEmpty ? "无法启动本机 agy CLI。" : detail
+        case AntigravityCLI.Failure.signInRequired: return "本机 agy CLI 尚未登录，请先在终端运行 agy 完成登录。"
+        case AntigravityCLI.Failure.usageLimit: return "已达 Antigravity / Gemini 订阅用量上限。"
+        case AntigravityCLI.Failure.timedOut: return "本机 agy CLI 响应超时，请稍后重试。"
+        case AntigravityCLI.Failure.invalidResponse: return "本机 agy CLI 未返回可用的译文。"
+        case AntigravityCLI.Failure.executionFailed(let code, let detail):
+            return detail.isEmpty ? "本机 agy CLI 执行失败（退出码 \(code)）。" : detail
         case CloudTranslation.Failure.invalidConfiguration: return "请填写有效的 HTTPS API 基础地址和模型名。"
         case CloudTranslation.Failure.inputTooLong: return "原文太长，请缩短后再翻译。"
         case CloudTranslation.Failure.invalidResponse: return "服务未返回可用的译文。"
@@ -139,10 +192,12 @@ enum AIProvider: String, CaseIterable {
 }
 
 @MainActor final class AISetupModel: ObservableObject {
-    enum Action { case signIn, signOut }
+    enum Action { case signIn, signOut, loadAgyModels }
 
     @Published var baseURL: String
     @Published var model: String
+    @Published var agyPath: String
+    @Published var agyModels: [AntigravityCLI.Model] = []
     @Published var key = ""
     @Published var error = ""
     @Published var action: Action?
@@ -150,6 +205,7 @@ enum AIProvider: String, CaseIterable {
     init(settings: AITranslationSettings) {
         baseURL = settings.baseURL
         model = settings.model
+        agyPath = settings.agyPath
     }
 }
 
@@ -186,6 +242,51 @@ struct AITranslationSetupView: View {
                 } else {
                     Button("登录 ChatGPT") { form.action = .signIn }
                 }
+            case .antigravity:
+                let resolved = AntigravityCLI.resolveExecutable(explicitPath: form.agyPath)
+                Text("通过本机 Antigravity CLI (agy) 复用已登录的 Gemini 订阅额度。")
+                    .foregroundStyle(.secondary)
+                Text("提示：每次调用 agy CLI 需要冷启动语言服务，单次耗时通常约 15–20 秒；如需秒级响应，可改用「自带 API 密钥」直连 Gemini API。")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                if let resolved {
+                    LabeledContent("已检测到 agy", value: resolved.path).font(.callout)
+                } else {
+                    Text("未找到本机 agy CLI，请先安装或填写完整路径。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    TextField("agy 路径", text: $form.agyPath, prompt: Text("留空自动查找"))
+                    Button("保存") {
+                        form.error = ""
+                        do {
+                            try settings.saveAgyPath(form.agyPath)
+                            form.agyPath = settings.agyPath
+                        } catch {
+                            form.error = AITranslationSettings.message(for: error)
+                        }
+                    }
+                }
+                if form.action == .loadAgyModels {
+                    ProgressView("正在获取 agy 可用模型…").controlSize(.small)
+                } else {
+                    if !form.agyModels.isEmpty {
+                        Picker("模型", selection: $settings.agyModel) {
+                            Text("自动（低思考强度）").tag("")
+                            ForEach(form.agyModels) { Text($0.displayName).tag($0.slug) }
+                        }
+                    } else {
+                        LabeledContent("模型", value: settings.agyModel.isEmpty ? "自动（低思考强度）" : settings.agyModel)
+                    }
+                    HStack {
+                        if !settings.agyModel.isEmpty {
+                            Button("恢复自动模型") { settings.agyModel = "" }
+                        }
+                        Button("获取模型列表") { form.action = .loadAgyModels }
+                            .disabled(resolved == nil)
+                    }
+                }
             case .apiKey:
                 TextField("API 基础地址", text: $form.baseURL, prompt: Text("https://api.openai.com/v1"))
                 TextField("模型名", text: $form.model)
@@ -214,6 +315,14 @@ struct AITranslationSetupView: View {
                 switch action {
                 case .signIn: try await settings.signIn()
                 case .signOut: try await settings.signOut()
+                case .loadAgyModels:
+                    let available = try await settings.loadAgyModels(explicitPath: form.agyPath)
+                    try Task.checkCancellation()
+                    form.agyModels = available
+                    if !settings.agyModel.isEmpty && !available.contains(where: { $0.slug == settings.agyModel }) {
+                        settings.agyModel = ""
+                    }
+                    if available.isEmpty { form.error = "未获取到可用模型。" }
                 }
             } catch {
                 if !Task.isCancelled { form.error = AITranslationSettings.message(for: error) }

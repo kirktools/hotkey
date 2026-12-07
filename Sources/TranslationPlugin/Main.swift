@@ -166,7 +166,7 @@ private final class TranslationPanel: NSPanel {
             return
         }
         cancelLocalRequest()
-        message = ""
+        message = settings.hasColdStartNotice ? "正在启动本机 agy CLI（冷启动约 15–20 秒）…" : ""
         aiRequest = Request(text: text)
     }
 
@@ -266,7 +266,23 @@ private struct TranslationView: View {
             let operation = HotkeyDiagnostics.shared.begin("translation", "ai")
             let segmented = SegmentedTranslation(source: request.text, target: "zh-Hans")
             do {
-                let text = try await aiSettings.translate(segmented.source, segmentMarker: segmented.marker)
+                let text = try await aiSettings.translate(
+                    segmented.source,
+                    segmentMarker: segmented.marker,
+                    onReady: {
+                        Task { @MainActor in
+                            guard model.aiRequest == request else { return }
+                            if aiSettings.hasColdStartNotice { model.message = "正在翻译…" }
+                        }
+                    },
+                    onText: { partial in
+                        Task { @MainActor in
+                            guard model.aiRequest == request else { return }
+                            model.result = segmented.render(partial, streaming: true).text
+                            model.isAIResult = true
+                        }
+                    }
+                )
                 guard !Task.isCancelled, model.aiRequest == request else {
                     operation.finish(level: .info, errorCode: "cancelled")
                     return
@@ -275,6 +291,7 @@ private struct TranslationView: View {
                 model.result = rendered.text
                 model.pairs = rendered.pairs ?? TranslationSentencePairs(original: request.text, translation: rendered.text)
                 model.isAIResult = true
+                model.message = ""
                 operation.finish()
             } catch {
                 guard !Task.isCancelled, model.aiRequest == request else {
@@ -312,8 +329,13 @@ private struct TranslationView: View {
                 }
             }
             if let destination = aiSettings.destination {
-                Text("点击 AI 翻译会将原文发送给 \(destination)。")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                HStack(spacing: 4) {
+                    Text("点击 AI 翻译会将原文发送给 \(destination)。")
+                    if aiSettings.hasColdStartNotice {
+                        Text("· 冷启动约 15–20 秒").foregroundStyle(.orange)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             if !model.message.isEmpty { Text(model.message).foregroundStyle(.secondary) }
             TranslationTextColumns(
